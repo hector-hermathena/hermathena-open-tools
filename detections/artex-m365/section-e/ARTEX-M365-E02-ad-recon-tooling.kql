@@ -1,0 +1,40 @@
+// ARTEX-M365-E02-ad-recon-tooling
+// Wazuh: 100513, 100514, 100515, 100516, 100603 (AD recon tooling portion). 100500-100504 are E01. 100510 is E04. 100511 and 100512 are E05. 100612 and 100613 are E03.
+// MITRE: T1087.002, T1069.002, T1018
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceProcessEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: Mass directory reads (4662) and expensive LDAP (1644) need Windows Security auditing or MDI. IdentityDirectoryEvents is empty when MDI is not deployed, so the 500-object and 25-query bursts cannot be counted. This rule is the endpoint command-line equivalent. DeviceProcessEvents stays empty until a sensor reports.
+// Lights up when: the MDE sensor records ProcessCreated for SharpHound, BloodHound, AzureHound, ADFind, PowerView (Get-NetUser, Get-NetGroup, Get-NetComputer, Get-DomainUser), ldapdomaindump, CrackMapExec, NetExec, PingCastle, or ADRecon.
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where ActionType == "ProcessCreated"
+| where FileName in~ ("adfind.exe", "sharphound.exe", "bloodhound.exe", "azurehound.exe", "pingcastle.exe", "crackmapexec.exe", "netexec.exe", "adrecon.exe", "ldapdomaindump.exe")
+    or ProcessCommandLine contains "sharphound"
+    or ProcessCommandLine contains "bloodhound"
+    or ProcessCommandLine contains "azurehound"
+    or ProcessCommandLine contains "adfind"
+    or ProcessCommandLine contains "ldapdomaindump"
+    or ProcessCommandLine contains "powerview"
+    or ProcessCommandLine contains "get-netuser"
+    or ProcessCommandLine contains "get-netgroup"
+    or ProcessCommandLine contains "get-netcomputer"
+    or ProcessCommandLine contains "get-domainuser"
+    or ProcessCommandLine contains "get-domaincomputer"
+    or ProcessCommandLine contains "crackmapexec"
+    or ProcessCommandLine contains "netexec"
+    or ProcessCommandLine contains "pingcastle"
+    or ProcessCommandLine contains "adrecon"
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(AccountUpn),
+    AccountObjectId = tostring(AccountObjectId),
+    Title = "ARTEX-M365-E02 AD recon tooling",
+    RemoteIP = "",
+    RemotePort = long(null),
+    SHA256 = tostring(SHA256),
+    Evidence = strcat(tostring(FileName), " ", tostring(ProcessCommandLine))

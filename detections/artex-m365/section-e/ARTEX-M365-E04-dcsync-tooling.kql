@@ -1,0 +1,29 @@
+// ARTEX-M365-E04-dcsync-tooling
+// Wazuh: 100510, 100603 (DCSync and secretsdump portion)
+// MITRE: T1003.006
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceProcessEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: Real DCSync is Security 4662 where a non-machine account uses replication rights (GUIDs 1131f6aa-9c07-11d1-f79f-00c04fc2dcd2, 1131f6ad-9c07-11d1-f79f-00c04fc2dcd2, 89e95b76-444d-4c62-991a-0facbeda640c). That event is not in DeviceProcessEvents. IdentityDirectoryEvents is empty when MDI is not deployed. DeviceProcessEvents stays empty until a sensor reports. This rule matches DCSync tooling only.
+// Lights up when: the MDE sensor records a process command line containing dcsync, secretsdump, or those replication GUIDs.
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where ActionType == "ProcessCreated"
+| where ProcessCommandLine contains "dcsync"
+    or ProcessCommandLine contains "secretsdump"
+    or ProcessCommandLine contains "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
+    or ProcessCommandLine contains "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"
+    or ProcessCommandLine contains "89e95b76-444d-4c62-991a-0facbeda640c"
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(AccountUpn),
+    AccountObjectId = tostring(AccountObjectId),
+    Title = "ARTEX-M365-E04 DCSync tooling",
+    RemoteIP = "",
+    RemotePort = long(null),
+    SHA256 = tostring(SHA256),
+    Evidence = strcat(tostring(FileName), " ", tostring(ProcessCommandLine))

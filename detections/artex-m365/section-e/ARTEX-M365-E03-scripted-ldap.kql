@@ -1,0 +1,39 @@
+// ARTEX-M365-E03-scripted-ldap
+// Wazuh: 100612, 100613
+// MITRE: T1087.002, T1059.001
+// Severity: Low when EventCount is under 20 (100612, level 4). High when EventCount is 20 or more in the same 2 minute window on one device (100613, level 11).
+// Frequency: 1h
+// Tables: DeviceNetworkEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id (one representative event per device per 2 minute window). Title is the detection name.
+// DATA GAP: DeviceNetworkEvents stays empty until a sensor reports network connections. No MDI.
+// Lights up when: powershell.exe, pwsh.exe, python*.exe, cmd.exe, rundll32.exe, curl.exe, wscript.exe, or cscript.exe connects to TCP 389, 636, 3268, or 3269 (Wazuh 100612 also lists 3269). Title becomes LDAP burst at 20 or more connections in 2 minutes (Wazuh 100613, iterative scripted enumeration against domain controllers).
+DeviceNetworkEvents
+| where Timestamp > ago(1h)
+| where RemotePort in (389, 636, 3268, 3269)
+| where InitiatingProcessFileName in~ ("powershell.exe", "pwsh.exe", "cmd.exe", "rundll32.exe", "curl.exe", "wscript.exe", "cscript.exe")
+    or InitiatingProcessFileName matches regex @"(?i)^python[0-9.]*\.exe$"
+| extend Window = bin(Timestamp, 2m)
+| summarize
+    EventCount = count(),
+    Timestamp = min(Timestamp),
+    ReportId = take_any(ReportId),
+    DeviceId = take_any(DeviceId),
+    AccountUpn = take_any(InitiatingProcessAccountUpn),
+    AccountObjectId = take_any(InitiatingProcessAccountObjectId),
+    RemoteIP = take_any(RemoteIP),
+    RemotePort = take_any(RemotePort),
+    SHA256 = take_any(InitiatingProcessSHA256),
+    Evidence = take_any(strcat(tostring(InitiatingProcessFileName), " ", tostring(InitiatingProcessCommandLine)))
+    by DeviceName, Window
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(AccountUpn),
+    AccountObjectId = tostring(AccountObjectId),
+    Title = iff(EventCount >= 20, strcat("ARTEX-M365-E03 LDAP burst ", tostring(EventCount)), "ARTEX-M365-E03 scripted LDAP"),
+    RemoteIP = tostring(RemoteIP),
+    RemotePort = tolong(RemotePort),
+    SHA256 = tostring(SHA256),
+    Evidence = tostring(Evidence)

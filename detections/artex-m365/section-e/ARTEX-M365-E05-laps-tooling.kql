@@ -1,0 +1,29 @@
+// ARTEX-M365-E05-laps-tooling
+// Wazuh: 100511, 100512, 100603 (LAPS portion)
+// MITRE: T1555
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceProcessEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: A real LAPS read is Security 4662 on computer object type bf967a86-0de6-11d0-a285-00aa003049ba with accessMask 0x100 by a non-machine account. The 10-reads-in-5-min burst (100512) needs that audit or MDI. Many tenants have neither in hunting (no MDI, Device* empty until a sensor reports). This rule matches LAPS password tooling only.
+// Lights up when: the MDE sensor records a command line containing Get-LapsADPassword, ms-mcs-admpwd, msLAPS-Password, or msLAPS-EncryptedPassword.
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where ActionType == "ProcessCreated"
+| where ProcessCommandLine contains "get-lapsadpassword"
+    or ProcessCommandLine contains "ms-mcs-admpwd"
+    or ProcessCommandLine contains "mslaps-password"
+    or ProcessCommandLine contains "mslaps-encryptedpassword"
+    or ProcessCommandLine contains "get-admpwdpassword"
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(AccountUpn),
+    AccountObjectId = tostring(AccountObjectId),
+    Title = "ARTEX-M365-E05 LAPS tooling",
+    RemoteIP = "",
+    RemotePort = long(null),
+    SHA256 = tostring(SHA256),
+    Evidence = strcat(tostring(FileName), " ", tostring(ProcessCommandLine))
