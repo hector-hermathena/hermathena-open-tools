@@ -1,0 +1,2170 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Hermathena Labs ARTEX detections for AWS GovCloud (US).
+  Core mode creates the alert topic, KMS key, signal log group,
+  EventBridge rules, and alarms.
+  Regional mode creates a GuardDuty detector and forwards events
+  to the home region default bus in this partition.
+  Deploy only in us-gov-west-1 or us-gov-east-1.
+  The default home region is us-gov-west-1.
+  IAM and console sign-in events are recorded in us-gov-west-1.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Stack
+        Parameters:
+          - StackMode
+          - HomeRegion
+      - Label:
+          default: Alerts
+        Parameters:
+          - AlertEmail
+          - ExistingAlertTopicArn
+      - Label:
+          default: GuardDuty
+        Parameters:
+          - EnableGuardDuty
+          - ThreatIntelUrl
+    ParameterLabels:
+      StackMode:
+        default: Stack mode
+      HomeRegion:
+        default: Home region
+      AlertEmail:
+        default: Alert email
+      ExistingAlertTopicArn:
+        default: Existing alert topic ARN
+      EnableGuardDuty:
+        default: Enable GuardDuty in Core
+      ThreatIntelUrl:
+        default: Threat intel URL
+
+Parameters:
+  StackMode:
+    Type: String
+    Default: Core
+    AllowedValues:
+      - Core
+      - Regional
+    Description: >-
+      Core deploys detections in the home region.
+      Regional deploys a detector and a forwarder outside the home region.
+      Both modes deploy only in us-gov-west-1 or us-gov-east-1.
+  HomeRegion:
+    Type: String
+    Default: us-gov-west-1
+    AllowedValues:
+      - us-gov-west-1
+      - us-gov-east-1
+    Description: >-
+      Region that runs the Core stack and receives forwarded events.
+      Default is us-gov-west-1. IAM and console sign-in events are
+      recorded in us-gov-west-1. A HomeRegion of us-gov-east-1 leaves
+      those rules outside the region that records the events.
+  AlertEmail:
+    Type: String
+    Default: ""
+    AllowedPattern: '^(|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$'
+    ConstraintDescription: Leave empty or provide one email address.
+    MaxLength: 320
+    Description: >-
+      Optional email subscription for the alert topic.
+      Leave empty to skip the subscription.
+      This parameter has no default address.
+      Core mode only.
+  ExistingAlertTopicArn:
+    Type: String
+    Default: ""
+    AllowedPattern: '^(|arn:[a-z0-9-]+:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_.-]+)$'
+    ConstraintDescription: Leave empty or provide an SNS topic ARN in this account.
+    MaxLength: 2048
+    Description: >-
+      Optional ARN of an existing SNS topic in this region and account.
+      Leave empty to create a topic named artex-alerts.
+      Core mode only.
+  EnableGuardDuty:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: >-
+      Core mode only. true creates a GuardDuty detector in this region.
+      Regional mode always creates a detector.
+  ThreatIntelUrl:
+    Type: String
+    Default: ""
+    AllowedPattern: '^(|https://.+)$'
+    ConstraintDescription: Leave empty or provide an HTTPS URL.
+    MaxLength: 1024
+    Description: >-
+      Optional HTTPS URL of a TXT IP address threat intel object.
+      Leave empty and no threat intel set is created.
+      The set is activated only after this URL is set.
+      This template does not include an address list.
+      This template does not create an entity list.
+
+Rules:
+  GovCloudPartition:
+    Assertions:
+      - Assert: !Equals [!Ref "AWS::Partition", "aws-us-gov"]
+        AssertDescription: >-
+          This template deploys only in the aws-us-gov partition.
+  GovCloudRegion:
+    Assertions:
+      - Assert: !Or
+          - !Equals [!Ref "AWS::Region", "us-gov-west-1"]
+          - !Equals [!Ref "AWS::Region", "us-gov-east-1"]
+        AssertDescription: >-
+          Deploy only in us-gov-west-1 or us-gov-east-1.
+  RegionalOutsideHome:
+    RuleCondition: !Equals [!Ref StackMode, "Regional"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref "AWS::Region", !Ref HomeRegion]]
+        AssertDescription: >-
+          Regional mode must deploy outside the home region.
+          Deploy Core in the home region.
+  AlertEmailCoreOnly:
+    RuleCondition: !Not [!Equals [!Ref AlertEmail, ""]]
+    Assertions:
+      - Assert: !Equals [!Ref StackMode, "Core"]
+        AssertDescription: AlertEmail applies to Core mode.
+  ExistingTopicChecks:
+    RuleCondition: !Not [!Equals [!Ref ExistingAlertTopicArn, ""]]
+    Assertions:
+      - Assert: !Equals [!Ref StackMode, "Core"]
+        AssertDescription: ExistingAlertTopicArn applies to Core mode.
+      - Assert: !Equals
+          - !Select [2, !Split [":", !Ref ExistingAlertTopicArn]]
+          - sns
+        AssertDescription: ExistingAlertTopicArn must be an SNS topic ARN.
+      - Assert: !Equals
+          - !Select [3, !Split [":", !Ref ExistingAlertTopicArn]]
+          - !Ref "AWS::Region"
+        AssertDescription: ExistingAlertTopicArn must be in this region.
+      - Assert: !Equals
+          - !Select [4, !Split [":", !Ref ExistingAlertTopicArn]]
+          - !Ref "AWS::AccountId"
+        AssertDescription: ExistingAlertTopicArn must be in this account.
+      - Assert: !Equals
+          - !Select [1, !Split [":", !Ref ExistingAlertTopicArn]]
+          - !Ref "AWS::Partition"
+        AssertDescription: ExistingAlertTopicArn must use this partition.
+  ThreatIntelNeedsDetector:
+    RuleCondition: !And
+      - !Equals [!Ref StackMode, "Core"]
+      - !Not [!Equals [!Ref ThreatIntelUrl, ""]]
+    Assertions:
+      - Assert: !Equals [!Ref EnableGuardDuty, "true"]
+        AssertDescription: >-
+          Set EnableGuardDuty to true before setting ThreatIntelUrl in Core mode.
+
+Conditions:
+  IsCore: !Equals [!Ref StackMode, "Core"]
+  IsRegional: !Equals [!Ref StackMode, "Regional"]
+  CreateTopic: !And
+    - !Condition IsCore
+    - !Equals [!Ref ExistingAlertTopicArn, ""]
+  SubscribeEmail: !And
+    - !Condition IsCore
+    - !Not [!Equals [!Ref AlertEmail, ""]]
+  CreateCoreDetector: !And
+    - !Condition IsCore
+    - !Equals [!Ref EnableGuardDuty, "true"]
+  CreateDetector: !Or
+    - !Condition IsRegional
+    - !Condition CreateCoreDetector
+  CreateThreatIntel: !And
+    - !Condition CreateDetector
+    - !Not [!Equals [!Ref ThreatIntelUrl, ""]]
+
+Resources:
+  ArtexKey:
+    Type: AWS::KMS::Key
+    Condition: IsCore
+    Properties:
+      Description: ARTEX CMK for the alert topic and the signal log group.
+      EnableKeyRotation: true
+      KeyUsage: ENCRYPT_DECRYPT
+      KeySpec: SYMMETRIC_DEFAULT
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnableRootAdmin
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: "kms:*"
+            Resource: "*"
+          - Sid: AllowCloudWatchLogsUse
+            Effect: Allow
+            Principal:
+              Service: !Sub "logs.${AWS::Region}.amazonaws.com"
+            Action:
+              - "kms:Encrypt"
+              - "kms:Decrypt"
+              - "kms:ReEncrypt*"
+              - "kms:GenerateDataKey*"
+              - "kms:Describe*"
+            Resource: "*"
+            Condition:
+              ArnEquals:
+                "kms:EncryptionContext:aws:logs:arn": !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/artex/cloudtrail-signals"
+          - Sid: AllowPublishersUseOfKey
+            Effect: Allow
+            Principal:
+              Service:
+                - events.amazonaws.com
+                - cloudwatch.amazonaws.com
+                - sns.amazonaws.com
+            Action:
+              - "kms:Decrypt"
+              - "kms:GenerateDataKey*"
+              - "kms:DescribeKey"
+            Resource: "*"
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+  ArtexKeyAlias:
+    Type: AWS::KMS::Alias
+    Condition: IsCore
+    Properties:
+      AliasName: alias/artex-detections
+      TargetKeyId: !Ref ArtexKey
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Condition: CreateTopic
+    Properties:
+      TopicName: artex-alerts
+      DisplayName: ARTEX alerts
+      KmsMasterKeyId: !Ref ArtexKey
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+  AlertEmailSub:
+    Type: AWS::SNS::Subscription
+    Condition: SubscribeEmail
+    Properties:
+      TopicArn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: CreateTopic
+    Properties:
+      Topics:
+        - !Ref AlertTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowEventBridgePublish
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+              ArnLike:
+                "aws:SourceArn": !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/artex-*"
+          - Sid: AllowCloudWatchPublish
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+              ArnLike:
+                "aws:SourceArn": !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:artex-*"
+  SignalLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IsCore
+    Properties:
+      LogGroupName: /artex/cloudtrail-signals
+      RetentionInDays: 90
+      KmsKeyId: !GetAtt [ArtexKey, Arn]
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+  SignalLogResourcePolicy:
+    Type: AWS::Logs::ResourcePolicy
+    Condition: IsCore
+    Properties:
+      PolicyName: artex-cloudtrail-signals
+      PolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AllowEventBridgeAndDelivery",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": [
+                  "events.amazonaws.com",
+                  "delivery.logs.amazonaws.com"
+                ]
+              },
+              "Action": [
+                "logs:CreateLogStream",
+                "logs:PutLogEvents"
+              ],
+              "Resource": "${SignalLogGroup.Arn}:*",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": "${AWS::AccountId}"
+                }
+              }
+            }
+          ]
+        }
+  # S3 data events stay enabled. Runtime Monitoring exists in GovCloud
+  # and this pack leaves it disabled, along with EKS audit logs, EBS
+  # malware protection, RDS login events, and Lambda network logs.
+  Detector:
+    Type: AWS::GuardDuty::Detector
+    Condition: CreateDetector
+    Properties:
+      Enable: true
+      FindingPublishingFrequency: FIFTEEN_MINUTES
+      Features:
+        - Name: S3_DATA_EVENTS
+          Status: ENABLED
+        - Name: EKS_AUDIT_LOGS
+          Status: DISABLED
+        - Name: EBS_MALWARE_PROTECTION
+          Status: DISABLED
+        - Name: RDS_LOGIN_EVENTS
+          Status: DISABLED
+        - Name: LAMBDA_NETWORK_LOGS
+          Status: DISABLED
+        - Name: RUNTIME_MONITORING
+          Status: DISABLED
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+  ThreatIntelSet:
+    Type: AWS::GuardDuty::ThreatIntelSet
+    Condition: CreateThreatIntel
+    Properties:
+      Activate: true
+      DetectorId: !Ref Detector
+      Format: TXT
+      Location: !Ref ThreatIntelUrl
+      Name: artex-threat-intel
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+  ForwardRole:
+    Type: AWS::IAM::Role
+    Condition: IsRegional
+    Properties:
+      RoleName: !Sub "artex-forward-${AWS::Region}"
+      Description: Role EventBridge assumes to put regional events on the home region bus.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowEventBridge
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref "AWS::AccountId"
+              ArnLike:
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/artex-forward-to-home"
+      Policies:
+        - PolicyName: artex-putevents-home
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: PutEventsHomeDefaultBus
+                Effect: Allow
+                Action: events:PutEvents
+                Resource: !Sub "arn:${AWS::Partition}:events:${HomeRegion}:${AWS::AccountId}:event-bus/default"
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+  ForwardRule:
+    Type: AWS::Events::Rule
+    Condition: IsRegional
+    Properties:
+      Name: artex-forward-to-home
+      Description: >-
+        Forwards GuardDuty findings and CloudTrail management events
+        to the home region default bus. Skips aws.iam and aws.signin.
+        The target is events:PutEvents on the same-partition bus.
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "source": [
+            {
+              "anything-but": [
+                "aws.iam",
+                "aws.signin"
+              ]
+            }
+          ],
+          "detail-type": [
+            "GuardDuty Finding",
+            "AWS API Call via CloudTrail"
+          ]
+        }
+      Targets:
+        - Id: HomeDefaultBus
+          Arn: !Sub "arn:${AWS::Partition}:events:${HomeRegion}:${AWS::AccountId}:event-bus/default"
+          RoleArn: !GetAtt [ForwardRole, Arn]
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  # EventBridge ANDs every field in one pattern. Sibling rules cover OR
+  # across different request fields. Log rules are disjoint so metric sums
+  # count each event once. PutObject and DeleteObject are not included
+  # because S3 data events are not enabled (100110 and 100111).
+  # This stack does not create or modify a CloudTrail trail.
+  # The IOC address rule is not included.
+  # CloudTrail management-event rules keep the same state as commercial.
+  # AWS documented that read-only management events and this rule state
+  # are available in both GovCloud regions (announced 2024-10-30).
+  # Targets are SNS or the same-partition default bus. This template
+  # does not use EventBridge Pipes, API destinations, or API Gateway.
+  R100105PassroleFail:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100105-passrole-fail
+      Description: "ARTEX 100105. Page on RunInstances, instance profile association, or PassRole denied."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventName": [
+              "RunInstances",
+              "AssociateIamInstanceProfile",
+              "ReplaceIamInstanceProfileAssociation",
+              "PassRole"
+            ],
+            "errorCode": [
+              "AccessDenied",
+              "Client.UnauthorizedOperation",
+              "UnauthorizedOperation"
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100105 passrole fail: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100106InstanceRoleSwap:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100106-instance-role-swap
+      Description: "ARTEX 100106. Page on a successful instance profile association or replacement."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "ec2.amazonaws.com"
+            ],
+            "eventName": [
+              "AssociateIamInstanceProfile",
+              "ReplaceIamInstanceProfileAssociation"
+            ],
+            "errorCode": [
+              {
+                "exists": false
+              }
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100106 instance role swap: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100107RunInstancesProfile:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100107-runinstances-profile
+      Description: "ARTEX 100107. Page on successful RunInstances whose iamInstanceProfile.arn is an IAM ARN. exists true on the object does not match."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: !Sub |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "ec2.amazonaws.com"
+            ],
+            "eventName": [
+              "RunInstances"
+            ],
+            "errorCode": [
+              {
+                "exists": false
+              }
+            ],
+            "requestParameters": {
+              "iamInstanceProfile": {
+                "arn": [
+                  {
+                    "prefix": "arn:${AWS::Partition}:iam::"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100107 runinstances profile: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100115User:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100115-artifact-name
+      Description: "ARTEX 100115. Page when requestParameters.userName matches artex-probe or ArtexProbe case variants. Test prefix artex-probe-zeustest."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "requestParameters": {
+              "userName": [
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artex-probe"
+                  }
+                },
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artexprobe"
+                  }
+                },
+                {
+                  "wildcard": "*artex-probe*"
+                },
+                {
+                  "wildcard": "*ArtexProbe*"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100115 artifact name: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100115Role:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100115-artifact-role
+      Description: "ARTEX 100115. Page when requestParameters.roleName matches artex-probe or ArtexProbe case variants. Test prefix artex-probe-zeustest."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "requestParameters": {
+              "roleName": [
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artex-probe"
+                  }
+                },
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artexprobe"
+                  }
+                },
+                {
+                  "wildcard": "*artex-probe*"
+                },
+                {
+                  "wildcard": "*ArtexProbe*"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100115 artifact name: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100115Group:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100115-artifact-group
+      Description: "ARTEX 100115. Page when requestParameters.groupName matches artex-probe or ArtexProbe case variants. Test prefix artex-probe-zeustest."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "requestParameters": {
+              "groupName": [
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artex-probe"
+                  }
+                },
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artexprobe"
+                  }
+                },
+                {
+                  "wildcard": "*artex-probe*"
+                },
+                {
+                  "wildcard": "*ArtexProbe*"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100115 artifact name: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100115Key:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100115-artifact-key
+      Description: "ARTEX 100115. Page when requestParameters.keyName matches artex-probe or ArtexProbe case variants. Test prefix artex-probe-zeustest."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "requestParameters": {
+              "keyName": [
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artex-probe"
+                  }
+                },
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artexprobe"
+                  }
+                },
+                {
+                  "wildcard": "*artex-probe*"
+                },
+                {
+                  "wildcard": "*ArtexProbe*"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100115 artifact name: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100115Policy:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100115-artifact-policy
+      Description: "ARTEX 100115. Page when requestParameters.policyName matches artex-probe or ArtexProbe case variants. Test prefix artex-probe-zeustest."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "requestParameters": {
+              "policyName": [
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artex-probe"
+                  }
+                },
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artexprobe"
+                  }
+                },
+                {
+                  "wildcard": "*artex-probe*"
+                },
+                {
+                  "wildcard": "*ArtexProbe*"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100115 artifact name: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100115Profile:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100115-artifact-profile
+      Description: "ARTEX 100115. Page when requestParameters.instanceProfileName matches artex-probe or ArtexProbe case variants. Test prefix artex-probe-zeustest."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "requestParameters": {
+              "instanceProfileName": [
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artex-probe"
+                  }
+                },
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artexprobe"
+                  }
+                },
+                {
+                  "wildcard": "*artex-probe*"
+                },
+                {
+                  "wildcard": "*ArtexProbe*"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100115 artifact name: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100115Bucket:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100115-artifact-bucket
+      Description: "ARTEX 100115. Page when requestParameters.bucketName matches artex-probe or ArtexProbe case variants. Test prefix artex-probe-zeustest."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "requestParameters": {
+              "bucketName": [
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artex-probe"
+                  }
+                },
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artexprobe"
+                  }
+                },
+                {
+                  "wildcard": "*artex-probe*"
+                },
+                {
+                  "wildcard": "*ArtexProbe*"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100115 artifact name: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100115Fn:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100115-artifact-fn
+      Description: "ARTEX 100115. Page when requestParameters.functionName matches artex-probe or ArtexProbe case variants. Test prefix artex-probe-zeustest."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "requestParameters": {
+              "functionName": [
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artex-probe"
+                  }
+                },
+                {
+                  "prefix": {
+                    "equals-ignore-case": "artexprobe"
+                  }
+                },
+                {
+                  "wildcard": "*artex-probe*"
+                },
+                {
+                  "wildcard": "*ArtexProbe*"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100115 artifact name: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100116ArtxPrincipal:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100116-artx-principal
+      Description: "ARTEX 100116. Page when CreateUser, CreateLoginProfile, or CreateAccessKey uses a userName prefix artx."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "iam.amazonaws.com"
+            ],
+            "eventName": [
+              "CreateUser",
+              "CreateLoginProfile",
+              "CreateAccessKey"
+            ],
+            "requestParameters": {
+              "userName": [
+                {
+                  "prefix": "artx"
+                },
+                {
+                  "prefix": "ARTX"
+                },
+                {
+                  "prefix": "Artx"
+                },
+                {
+                  "prefix": "ArtX"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100116 artx principal: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100116ArtxRole:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100116-artx-role
+      Description: "ARTEX 100116. Page when CreateRole uses a roleName prefix artx."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "iam.amazonaws.com"
+            ],
+            "eventName": [
+              "CreateRole"
+            ],
+            "requestParameters": {
+              "roleName": [
+                {
+                  "prefix": "artx"
+                },
+                {
+                  "prefix": "ARTX"
+                },
+                {
+                  "prefix": "Artx"
+                },
+                {
+                  "prefix": "ArtX"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100116 artx principal: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100120IamCreateUser:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100120-iam-create-user
+      Description: "ARTEX 100120. Page on CreateUser."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "iam.amazonaws.com"
+            ],
+            "eventName": [
+              "CreateUser"
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100120 iam create user: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100121AccessKey:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100121-access-key
+      Description: "ARTEX 100121. Page on CreateAccessKey."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "iam.amazonaws.com"
+            ],
+            "eventName": [
+              "CreateAccessKey"
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100121 access key: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100122LoginProfile:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100122-login-profile
+      Description: "ARTEX 100122. Page on CreateLoginProfile or UpdateLoginProfile."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "iam.amazonaws.com"
+            ],
+            "eventName": [
+              "CreateLoginProfile",
+              "UpdateLoginProfile"
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100122 login profile: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100124AdminGrant:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100124-admin-grant
+      Description: "ARTEX 100124. Page when AdministratorAccess or IAMFullAccess is attached to a user, group, or role."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: !Sub |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "iam.amazonaws.com"
+            ],
+            "eventName": [
+              "AttachUserPolicy",
+              "AttachGroupPolicy",
+              "AttachRolePolicy"
+            ],
+            "requestParameters": {
+              "policyArn": [
+                "arn:${AWS::Partition}:iam::aws:policy/AdministratorAccess",
+                "arn:${AWS::Partition}:iam::aws:policy/IAMFullAccess"
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100124 admin grant: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100124AdminPut:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100124-admin-put
+      Description: "ARTEX 100124. Page when an inline policy name contains admin or is IAMFullAccess. EventBridge cannot match a literal asterisk inside the policyDocument string."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "iam.amazonaws.com"
+            ],
+            "eventName": [
+              "PutUserPolicy",
+              "PutGroupPolicy",
+              "PutRolePolicy"
+            ],
+            "requestParameters": {
+              "policyName": [
+                {
+                  "wildcard": "*admin*"
+                },
+                {
+                  "wildcard": "*Admin*"
+                },
+                {
+                  "wildcard": "*ADMIN*"
+                },
+                "IAMFullAccess"
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100124 admin put: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100124AdminGroup:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100124-admin-group
+      Description: "ARTEX 100124. Page when AddUserToGroup targets a group name containing admin."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "iam.amazonaws.com"
+            ],
+            "eventName": [
+              "AddUserToGroup"
+            ],
+            "requestParameters": {
+              "groupName": [
+                {
+                  "wildcard": "*admin*"
+                },
+                {
+                  "wildcard": "*Admin*"
+                },
+                {
+                  "wildcard": "*ADMIN*"
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100124 admin grant: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100130KeyPair:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100130-key-pair
+      Description: "ARTEX 100130. Page on successful CreateKeyPair or ImportKeyPair."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "ec2.amazonaws.com"
+            ],
+            "eventName": [
+              "CreateKeyPair",
+              "ImportKeyPair"
+            ],
+            "errorCode": [
+              {
+                "exists": false
+              }
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100130 key pair: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100131Eip:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100131-eip
+      Description: "ARTEX 100131. Page on successful AllocateAddress."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "ec2.amazonaws.com"
+            ],
+            "eventName": [
+              "AllocateAddress"
+            ],
+            "errorCode": [
+              {
+                "exists": false
+              }
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100131 eip: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100134LargeVolume:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100134-large-volume
+      Description: "ARTEX 100134. Page on successful CreateVolume with size at least 100."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "ec2.amazonaws.com"
+            ],
+            "eventName": [
+              "CreateVolume"
+            ],
+            "errorCode": [
+              {
+                "exists": false
+              }
+            ],
+            "requestParameters": {
+              "size": [
+                {
+                  "numeric": [
+                    ">=",
+                    100
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100134 large volume: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100135UserData:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100135-userdata
+      Description: "ARTEX 100135. Page on ModifyInstanceAttribute when userData is present."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "ec2.amazonaws.com"
+            ],
+            "eventName": [
+              "ModifyInstanceAttribute"
+            ],
+            "requestParameters": {
+              "userData": [
+                {
+                  "exists": true
+                }
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100135 userdata: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100140ConsoleLogin:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100140-console-login
+      Description: "ARTEX 100140. Page on every ConsoleLogin. Known egress list is empty."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "source": [
+            "aws.signin"
+          ],
+          "detail-type": [
+            "AWS Console Sign In via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "signin.amazonaws.com"
+            ],
+            "eventName": [
+              "ConsoleLogin"
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100140 console login: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  R100141ConsoleNoMfa:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-100141-console-no-mfa
+      Description: "ARTEX 100141. Page on successful ConsoleLogin when MFAUsed is No."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "source": [
+            "aws.signin"
+          ],
+          "detail-type": [
+            "AWS Console Sign In via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "signin.amazonaws.com"
+            ],
+            "eventName": [
+              "ConsoleLogin"
+            ],
+            "additionalEventData": {
+              "MFAUsed": [
+                {
+                  "equals-ignore-case": "no"
+                }
+              ]
+            },
+            "responseElements": {
+              "ConsoleLogin": [
+                "Success"
+              ]
+            }
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              eventName: "$.detail.eventName"
+              actor: "$.detail.userIdentity.arn"
+              sourceIp: "$.detail.sourceIPAddress"
+              awsRegion: "$.detail.awsRegion"
+              eventTime: "$.detail.eventTime"
+              eventId: "$.detail.eventID"
+            InputTemplate: '"ARTEX 100141 console no mfa: <eventName> by <actor> from <sourceIp> in <awsRegion> at <eventTime> (eventID <eventId>)"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  RGuardDutyFindings:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-guardduty-findings
+      Description: "ARTEX GuardDuty types for Tor, PenTest, anomalous discovery, port probe, C2, and custom threat intel findings."
+      EventBusName: default
+      State: ENABLED
+      EventPattern: |
+        {
+          "source": [
+            "aws.guardduty"
+          ],
+          "detail-type": [
+            "GuardDuty Finding"
+          ],
+          "detail": {
+            "type": [
+              {
+                "wildcard": "*Custom*"
+              },
+              {
+                "prefix": "UnauthorizedAccess:EC2/Tor"
+              },
+              {
+                "prefix": "UnauthorizedAccess:IAMUser/TorIPCaller"
+              },
+              {
+                "prefix": "Recon:IAMUser/TorIPCaller"
+              },
+              {
+                "prefix": "PenTest:"
+              },
+              {
+                "prefix": "Discovery:IAMUser/AnomalousBehavior"
+              },
+              {
+                "prefix": "Recon:EC2/PortProbeUnprotectedPort"
+              },
+              {
+                "prefix": "Backdoor:EC2/C&CActivity"
+              }
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              type: "$.detail.type"
+              severity: "$.detail.severity"
+              resourceType: "$.detail.resource.resourceType"
+              region: "$.detail.region"
+              findingId: "$.detail.id"
+            InputTemplate: '"ARTEX GUARDDUTY <type> severity <severity> resource <resourceType> in <region> finding <findingId>"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  RGuardDutySeverity:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      Name: artex-guardduty-findings-sev
+      Description: "ARTEX GuardDuty findings with severity at least 7."
+      EventBusName: default
+      State: ENABLED
+      EventPattern: |
+        {
+          "source": [
+            "aws.guardduty"
+          ],
+          "detail-type": [
+            "GuardDuty Finding"
+          ],
+          "detail": {
+            "severity": [
+              {
+                "numeric": [
+                  ">=",
+                  7
+                ]
+              }
+            ]
+          }
+        }
+      Targets:
+        - Id: sns
+          Arn: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+          InputTransformer:
+            InputPathsMap:
+              type: "$.detail.type"
+              severity: "$.detail.severity"
+              resourceType: "$.detail.resource.resourceType"
+              region: "$.detail.region"
+              findingId: "$.detail.id"
+            InputTemplate: '"ARTEX GUARDDUTY <type> severity <severity> resource <resourceType> in <region> finding <findingId>"'
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  RSignalsToLogs:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: SignalLogResourcePolicy
+    Properties:
+      Name: artex-signals-to-logs
+      Description: "ARTEX log-only 100101 and 100103. DryRun and denied API calls, except event names logged by the iam and ec2 signal rules."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "errorCode": [
+              "Client.DryRunOperation",
+              "AccessDenied",
+              "Client.UnauthorizedOperation",
+              "UnauthorizedOperation"
+            ],
+            "eventName": [
+              {
+                "anything-but": [
+                  "CreateUser",
+                  "CreateAccessKey",
+                  "CreateLoginProfile",
+                  "UpdateLoginProfile",
+                  "DeleteUser",
+                  "DeleteAccessKey",
+                  "AttachUserPolicy",
+                  "PutUserPolicy",
+                  "CreateKeyPair",
+                  "ImportKeyPair",
+                  "AllocateAddress",
+                  "RunInstances"
+                ]
+              }
+            ]
+          }
+        }
+      Targets:
+        - Id: logs
+          Arn: !GetAtt [SignalLogGroup, Arn]
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  RSignalsIam:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: SignalLogResourcePolicy
+    Properties:
+      Name: artex-signals-to-logs-iam
+      Description: "ARTEX log-only 100125. IAM principal and policy change events for the signal log and the IAM burst metric."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "iam.amazonaws.com"
+            ],
+            "eventName": [
+              "CreateUser",
+              "CreateAccessKey",
+              "CreateLoginProfile",
+              "UpdateLoginProfile",
+              "DeleteUser",
+              "DeleteAccessKey",
+              "AttachUserPolicy",
+              "PutUserPolicy"
+            ]
+          }
+        }
+      Targets:
+        - Id: logs
+          Arn: !GetAtt [SignalLogGroup, Arn]
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  RSignalsEc2:
+    Type: AWS::Events::Rule
+    Condition: IsCore
+    DependsOn: SignalLogResourcePolicy
+    Properties:
+      Name: artex-signals-to-logs-ec2
+      Description: "ARTEX log-only 100132. Key pair, address allocation, and RunInstances events for the signal log and the same-hour metric."
+      EventBusName: default
+      State: ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS
+      EventPattern: |
+        {
+          "detail-type": [
+            "AWS API Call via CloudTrail"
+          ],
+          "detail": {
+            "eventSource": [
+              "ec2.amazonaws.com"
+            ],
+            "eventName": [
+              "CreateKeyPair",
+              "ImportKeyPair",
+              "AllocateAddress",
+              "RunInstances"
+            ]
+          }
+        }
+      Targets:
+        - Id: logs
+          Arn: !GetAtt [SignalLogGroup, Arn]
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+  MDryRun:
+    Type: AWS::Logs::MetricFilter
+    Condition: IsCore
+    Properties:
+      FilterName: artex-metric-dry-run
+      LogGroupName: !Ref SignalLogGroup
+      FilterPattern: '{ $.detail.errorCode = "Client.DryRunOperation" }'
+      MetricTransformations:
+        - MetricName: DryRunCount
+          MetricNamespace: ARTEX
+          MetricValue: "1"
+          Unit: Count
+  MDenied:
+    Type: AWS::Logs::MetricFilter
+    Condition: IsCore
+    Properties:
+      FilterName: artex-metric-denied
+      LogGroupName: !Ref SignalLogGroup
+      FilterPattern: '{ ($.detail.errorCode = "AccessDenied") || ($.detail.errorCode = "Client.UnauthorizedOperation") || ($.detail.errorCode = "UnauthorizedOperation") }'
+      MetricTransformations:
+        - MetricName: DeniedCount
+          MetricNamespace: ARTEX
+          MetricValue: "1"
+          Unit: Count
+  MIam:
+    Type: AWS::Logs::MetricFilter
+    Condition: IsCore
+    Properties:
+      FilterName: artex-metric-iam-change
+      LogGroupName: !Ref SignalLogGroup
+      FilterPattern: '{ ($.detail.eventName = "CreateUser") || ($.detail.eventName = "CreateAccessKey") || ($.detail.eventName = "CreateLoginProfile") || ($.detail.eventName = "UpdateLoginProfile") }'
+      MetricTransformations:
+        - MetricName: IamChangeCount
+          MetricNamespace: ARTEX
+          MetricValue: "1"
+          Unit: Count
+  MKeyPair:
+    Type: AWS::Logs::MetricFilter
+    Condition: IsCore
+    Properties:
+      FilterName: artex-metric-key-pair
+      LogGroupName: !Ref SignalLogGroup
+      FilterPattern: '{ ($.detail.eventName = "CreateKeyPair") || ($.detail.eventName = "ImportKeyPair") }'
+      MetricTransformations:
+        - MetricName: KeyPairCount
+          MetricNamespace: ARTEX
+          MetricValue: "1"
+          Unit: Count
+  MEipOrRun:
+    Type: AWS::Logs::MetricFilter
+    Condition: IsCore
+    Properties:
+      FilterName: artex-metric-eip-or-run
+      LogGroupName: !Ref SignalLogGroup
+      FilterPattern: '{ ($.detail.eventName = "AllocateAddress") || ($.detail.eventName = "RunInstances") }'
+      MetricTransformations:
+        - MetricName: EipOrRunCount
+          MetricNamespace: ARTEX
+          MetricValue: "1"
+          Unit: Count
+  A100102:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      AlarmName: artex-100102-dryrun-burst
+      AlarmDescription: "ARTEX 100102 dry run burst. Sum of DryRunCount is at least 10 in 60 seconds. CloudWatch counts account-wide, not per principal; see log group /artex/cloudtrail-signals for the principal."
+      Namespace: ARTEX
+      MetricName: DryRunCount
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+  A100104:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      AlarmName: artex-100104-denied-burst
+      AlarmDescription: "ARTEX 100104 denied burst. Sum of DeniedCount is at least 15 in 60 seconds. CloudWatch counts account-wide, not per principal; see log group /artex/cloudtrail-signals for the principal."
+      Namespace: ARTEX
+      MetricName: DeniedCount
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 15
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+  A100123:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      AlarmName: artex-100123-iam-burst
+      AlarmDescription: "ARTEX 100123 IAM burst. Sum of IamChangeCount is at least 3 in 600 seconds. CloudWatch counts account-wide, not per principal; see log group /artex/cloudtrail-signals for the principal."
+      Namespace: ARTEX
+      MetricName: IamChangeCount
+      Statistic: Sum
+      Period: 600
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+  A100133:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsCore
+    DependsOn: AlertTopicPolicy
+    Properties:
+      AlarmName: artex-100133-keypair-then-eip
+      AlarmDescription: "ARTEX 100133 key pair and EIP or RunInstances in the same hour. CloudWatch counts account-wide, not per principal; see log group /artex/cloudtrail-signals for the principal."
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+      Metrics:
+        - Id: keypair
+          MetricStat:
+            Metric:
+              Namespace: ARTEX
+              MetricName: KeyPairCount
+            Period: 3600
+            Stat: Sum
+          ReturnData: false
+        - Id: eiporrun
+          MetricStat:
+            Metric:
+              Namespace: ARTEX
+              MetricName: EipOrRunCount
+            Period: 3600
+            Stat: Sum
+          ReturnData: false
+        - Id: both
+          Expression: "MIN([keypair, eiporrun])"
+          Label: KeyPairThenEipSameHour
+          ReturnData: true
+      Tags:
+        - Key: Project
+          Value: artex-detections
+        - Key: Owner
+          Value: Hermathena Labs
+
+Outputs:
+  AlertTopicArn:
+    Condition: IsCore
+    Description: Topic that receives paging rules and alarms.
+    Value: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingAlertTopicArn]
+  SignalLogGroupName:
+    Condition: IsCore
+    Description: Log group that feeds the ARTEX metrics.
+    Value: !Ref SignalLogGroup
+  KmsKeyArn:
+    Condition: IsCore
+    Description: CMK for the signal log group and for a topic this stack creates.
+    Value: !GetAtt [ArtexKey, Arn]
+  GuardDutyDetectorId:
+    Condition: CreateDetector
+    Description: GuardDuty detector id in this region.
+    Value: !Ref Detector
+  ThreatIntelSetId:
+    Condition: CreateThreatIntel
+    Description: GuardDuty threat intel set id. Present only when ThreatIntelUrl is set.
+    Value: !Ref ThreatIntelSet
+  ForwardRoleArn:
+    Condition: IsRegional
+    Description: Role the forwarder uses for events:PutEvents.
+    Value: !GetAtt [ForwardRole, Arn]
+  ForwardRuleArn:
+    Condition: IsRegional
+    Description: Rule that forwards regional events to the home region bus.
+    Value: !GetAtt [ForwardRule, Arn]
+  HomeEventBusArn:
+    Description: Default event bus in the home region.
+    Value: !Sub "arn:${AWS::Partition}:events:${HomeRegion}:${AWS::AccountId}:event-bus/default"
