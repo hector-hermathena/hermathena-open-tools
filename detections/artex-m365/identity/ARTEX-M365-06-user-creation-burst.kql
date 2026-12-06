@@ -1,0 +1,31 @@
+// ARTEX-M365-06-user-creation-burst
+// Maps Wazuh: 100523, 100524
+// MITRE: T1136.003
+// Severity: High
+// Frequency: 1h lookback. Widen ago(1h) for a longer hunt.
+// Entities: AccountObjectId, AccountUpn (actor who created users), IPAddress
+// Logic: 3 or more Add user events in a 10-minute bin by one actor. A burst that straddles a bin boundary can split.
+// Data: CloudAppEvents. On-prem user-creation bursts need MDI IdentityDirectoryEvents, which is empty when MDI is not deployed.
+CloudAppEvents
+| where Timestamp > ago(1h)
+| where ActionType in ("Add user.", "Add user")
+| where Application in ("Microsoft Azure Active Directory", "Microsoft 365", "Microsoft Exchange Online", "Microsoft Entra", "Azure Active Directory")
+| where isnotempty(AccountObjectId)
+| summarize
+    EventCount = count(),
+    ReportId = take_any(tostring(ReportId)),
+    AccountUpn = take_any(iff(tostring(AccountId) contains "@", tostring(AccountId), "")),
+    IPAddress = take_any(tostring(IPAddress)),
+    ActionType = take_any(tostring(ActionType))
+    by AccountObjectId = tostring(AccountObjectId), Timestamp = bin(Timestamp, 10m)
+| where EventCount >= 3
+| project
+    Timestamp,
+    ReportId,
+    AccountObjectId,
+    AccountUpn,
+    IPAddress,
+    EventCount = tolong(EventCount),
+    ActionType,
+    ObjectName = "",
+    Title = "ARTEX-M365-06 user creation burst"

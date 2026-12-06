@@ -1,0 +1,28 @@
+// ARTEX-M365-04-ca-authmethods
+// Maps Wazuh: Conditional Access and authentication method changes (no Wazuh rule id)
+// MITRE: T1562.008, T1556.006
+// Severity: High
+// Frequency: 1h lookback. Widen ago(1h) for a longer hunt.
+// Entities: AccountObjectId, AccountUpn (actor), IPAddress
+// Data: CloudAppEvents. Entra sign-in tables are often absent, so this query does not show how a Conditional Access change affects later sign-ins.
+CloudAppEvents
+| where Timestamp > ago(1h)
+| where ActionType has "conditional access policy"
+    or ActionType has "security info"
+    or ActionType has "authentication method"
+| where Application in ("Microsoft Azure Active Directory", "Microsoft 365", "Microsoft Exchange Online", "Microsoft Entra", "Azure Active Directory")
+| extend AccountUpn = iff(tostring(AccountId) contains "@", tostring(AccountId), "")
+| extend Title = case(
+    ActionType has "conditional access", "ARTEX-M365-04 conditional access change",
+    ActionType has "Admin", "ARTEX-M365-04 admin authentication method change",
+    "ARTEX-M365-04 authentication method change")
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    AccountObjectId = tostring(AccountObjectId),
+    AccountUpn,
+    IPAddress = tostring(IPAddress),
+    EventCount = tolong(1),
+    ActionType = tostring(ActionType),
+    ObjectName = tostring(ObjectName),
+    Title

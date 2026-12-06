@@ -1,0 +1,38 @@
+// ARTEX-M365-07-artex-accounts
+// Maps Wazuh: 100522, 100116, 100710
+// MITRE: T1136.003, T1078.004
+// Severity: High
+// Frequency: 1h lookback. Widen ago(1h) for a longer hunt.
+// Entities: AccountObjectId, AccountUpn
+// Match: artx prefix (covers artex, ArtexProbe, artx*) or the string artex anywhere in the account id, UPN, display name, or object name.
+// Data: CloudAppEvents activity plus IdentityInfo profiles. IdentityInfo rows surface only when their Timestamp is inside the lookback.
+// Name match uses account fields only. Display names are not projected.
+let cloud = CloudAppEvents
+| where Timestamp > ago(1h)
+| where AccountDisplayName hasprefix "artx" or tostring(AccountId) hasprefix "artx" or ObjectName hasprefix "artx"
+    or AccountDisplayName contains "artex" or tostring(AccountId) contains "artex" or ObjectName contains "artex"
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    AccountObjectId = tostring(AccountObjectId),
+    AccountUpn = iff(tostring(AccountId) contains "@", tostring(AccountId), ""),
+    IPAddress = tostring(IPAddress),
+    EventCount = tolong(1),
+    ActionType = tostring(ActionType),
+    ObjectName = iff(tostring(ObjectName) contains "@", tostring(ObjectName), ""),
+    Title = "ARTEX-M365-07 ARTEX-named account activity";
+let profiles = IdentityInfo
+| where Timestamp > ago(1h)
+| where AccountUpn hasprefix "artx" or AccountDisplayName hasprefix "artx" or AccountName hasprefix "artx"
+    or AccountUpn contains "artex" or AccountDisplayName contains "artex" or AccountName contains "artex"
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    AccountObjectId = tostring(AccountObjectId),
+    AccountUpn = iff(tostring(AccountUpn) contains "@", tostring(AccountUpn), ""),
+    IPAddress = "",
+    EventCount = tolong(1),
+    ActionType = "IdentityInfo",
+    ObjectName = "",
+    Title = "ARTEX-M365-07 ARTEX-named account profile";
+union cloud, profiles
