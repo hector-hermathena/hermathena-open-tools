@@ -1,0 +1,27 @@
+// ARTEX-M365-E12-webshell-writes
+// Wazuh: 100630
+// MITRE: T1505.003
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceFileEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: DeviceFileEvents stays empty until a sensor reports file events. Known-hash matching is not in this package.
+// Lights up when: a file is created, modified, or renamed under inetpub with extension aspx, ashx, asmx, jsp, jspx, or php, or the path contains artx5v, or the file name matches artex-probe-<digits>.
+DeviceFileEvents
+| where Timestamp > ago(1h)
+| where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+| where (FolderPath contains "inetpub" and FileName matches regex @"(?i)\.(aspx|ashx|asmx|jsp|jspx|php)$")
+    or FolderPath contains "artx5v"
+    or FileName matches regex @"(?i)^artex-probe-[0-9]"
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(InitiatingProcessAccountUpn),
+    AccountObjectId = tostring(InitiatingProcessAccountObjectId),
+    Title = "ARTEX-M365-E12 webshell or ARTEX artifact",
+    RemoteIP = "",
+    RemotePort = long(null),
+    SHA256 = tostring(SHA256),
+    Evidence = strcat(tostring(FolderPath), " ", tostring(FileName), " by ", tostring(InitiatingProcessFileName))

@@ -1,0 +1,24 @@
+// ARTEX-M365-E11-tor-console-ports
+// Wazuh: 100611
+// MITRE: T1090.003, T1071.001
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceNetworkEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: DeviceNetworkEvents stays empty until a sensor reports outbound connections. No MDI dependency.
+// Lights up when: any process connects to remote TCP 9050 or 9150 (Tor SOCKS) or 8787 or 8790 (ARTEX console ports).
+DeviceNetworkEvents
+| where Timestamp > ago(1h)
+| where RemotePort in (8787, 8790, 9050, 9150)
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(InitiatingProcessAccountUpn),
+    AccountObjectId = tostring(InitiatingProcessAccountObjectId),
+    Title = "ARTEX-M365-E11 Tor or ARTEX console port",
+    RemoteIP = tostring(RemoteIP),
+    RemotePort = tolong(RemotePort),
+    SHA256 = tostring(InitiatingProcessSHA256),
+    Evidence = strcat(tostring(InitiatingProcessFileName), " ", tostring(InitiatingProcessCommandLine))

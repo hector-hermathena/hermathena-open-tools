@@ -1,0 +1,26 @@
+// ARTEX-M365-E10-mysql-log-poison
+// Wazuh: 100604
+// MITRE: T1505.003
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceProcessEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: DeviceProcessEvents stays empty until a sensor reports process creation. The webshell file write itself is E12.
+// Lights up when: a process command line sets general_log_file to a .jsp, .jspx, .php, or .aspx path (MySQL general log poisoning into a webshell).
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where ActionType == "ProcessCreated"
+| where ProcessCommandLine contains "general_log_file"
+| where ProcessCommandLine matches regex @"(?i)\.(jspx|jsp|php|aspx)([^a-zA-Z0-9]|$)"
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(AccountUpn),
+    AccountObjectId = tostring(AccountObjectId),
+    Title = "ARTEX-M365-E10 MySQL general_log poison",
+    RemoteIP = "",
+    RemotePort = long(null),
+    SHA256 = tostring(SHA256),
+    Evidence = strcat(tostring(FileName), " ", tostring(ProcessCommandLine))
