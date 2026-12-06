@@ -1,0 +1,39 @@
+// ARTEX-M365-08-mailbox-recon
+// Maps Wazuh: mailbox reconnaissance and forwarding (no Wazuh rule id)
+// MITRE: T1114.003, T1114
+// Severity: High
+// Frequency: 1h lookback. Widen ago(1h) for a longer hunt. Reads are scored per 1-hour bin.
+// Entities: AccountObjectId, AccountUpn (actor), IPAddress
+// Logic: any Set-Mailbox or inbox rule whose raw event names a forward or delete parameter; MailItemsAccessed from an operator-supplied IOC IP; or 10 or more MailItemsAccessed in the hour from a hosting-provider ISP.
+// Data: CloudAppEvents, Application Microsoft Exchange Online. A true unfamiliar-IP baseline needs Entra sign-in tables, which are often absent. Hosting match needs CloudAppEvents.ISP.
+// Volume of ordinary mailbox reads is not alerted by itself (Outlook generates high MailItemsAccessed counts).
+// Operator IOC list. The operator may add their own indicators. This package ships an empty list.
+let IocIps = dynamic([]);
+let hosting = dynamic(["digitalocean","vultr","choopa","ovh","m247","datacamp","leaseweb","hetzner","contabo","hostwinds","colocrossing","quadranet","psychz","frantech","clouvider","linode","buyvm","sharktech","alexhost","gthost","amazon","constant"]);
+CloudAppEvents
+| where Timestamp > ago(1h)
+| where Application == "Microsoft Exchange Online"
+| where ActionType in ("MailItemsAccessed", "Set-Mailbox", "New-InboxRule", "Set-InboxRule")
+| extend IsRule = (ActionType in ("Set-Mailbox", "New-InboxRule", "Set-InboxRule")) and (RawEventData has_any ("ForwardingSmtpAddress", "ForwardingAddress", "DeliverToMailboxAndForward", "ForwardTo", "RedirectTo", "ForwardAsAttachmentTo", "DeleteMessage"))
+| where ActionType == "MailItemsAccessed" or IsRule
+| extend IocIP = iff(tostring(IPAddress) in (IocIps), tostring(IPAddress), "")
+| extend HostingHit = iff(ISP has_any (hosting), 1, 0)
+| summarize
+    EventCount = count(),
+    RuleHits = countif(IsRule),
+    ReadHits = countif(ActionType == "MailItemsAccessed"),
+    ReportId = take_any(tostring(ReportId)),
+    AccountUpn = take_any(iff(tostring(AccountId) contains "@", tostring(AccountId), "")),
+    AnyIP = take_any(tostring(IPAddress)),
+    IocIP = max(IocIP),
+    HostingHits = sum(HostingHit),
+    ActionType = take_any(tostring(ActionType))
+    by AccountObjectId = tostring(AccountObjectId), Timestamp = bin(Timestamp, 1h)
+| where RuleHits > 0 or isnotempty(IocIP) or (ReadHits >= 10 and HostingHits > 0)
+| extend IPAddress = iff(isnotempty(IocIP), IocIP, AnyIP)
+| extend Title = case(
+    RuleHits > 0 and isnotempty(IocIP), "ARTEX-M365-08 mailbox forward or delete rule from listed IOC IP",
+    RuleHits > 0, "ARTEX-M365-08 mailbox forward or delete rule",
+    isnotempty(IocIP), "ARTEX-M365-08 mailbox access from listed IOC IP",
+    "ARTEX-M365-08 mailbox access volume from hosting ISP")
+| project Timestamp, ReportId, AccountObjectId, AccountUpn, IPAddress, EventCount = tolong(EventCount), ActionType, ObjectName = "", Title

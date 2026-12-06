@@ -1,0 +1,60 @@
+// ARTEX-M365-10-logon-spray-ioc
+// Maps Wazuh: 100503, 100504 (failed-logon burst / password spray / username enumeration)
+// MITRE: T1110.003, T1110.004, T1078.004
+// Severity: High
+// Frequency: 1h lookback. Widen ago(1h) for a longer hunt.
+// Entities: IPAddress (primary for bursts and IOC), AccountUpn, AccountObjectId (sample account)
+// Logic: 10 or more failed logons, or 5 or more distinct UPNs, in a 10-minute bin from one IP; any logon from an operator-supplied IOC IP (rolled up per hour); successful logon from a hosting-provider ISP (rolled up per hour).
+// DATA GAP: no MDI, so IdentityDirectoryEvents is empty. Entra sign-in tables are often absent (AADSignInEventsBeta, AADSpnSignInEventsBeta, EntraIdSignInEvents, EntraIdSpnSignInEvents), so risky sign-in and a true unfamiliar-ISP baseline cannot be queried.
+// This rule uses IdentityLogonEvents. That table may be missing or partial. Hosting-ISP hits light up only when the ISP column is populated. Microsoft and Azure ISP strings are not in the hosting list, so ordinary Microsoft cloud egress is not flagged. Amazon is included and needs analyst review.
+// Operator IOC list. The operator may add their own indicators. This package ships an empty list.
+let IocIps = dynamic([]);
+let hosting = dynamic(["digitalocean","vultr","choopa","ovh","m247","datacamp","leaseweb","hetzner","contabo","hostwinds","colocrossing","quadranet","psychz","frantech","clouvider","linode","buyvm","sharktech","alexhost","gthost","amazon","constant"]);
+let base = IdentityLogonEvents
+| where Timestamp > ago(1h)
+| extend AccountUpn = iff(tostring(AccountUpn) contains "@", tostring(AccountUpn), "")
+| extend IPAddress = tostring(IPAddress)
+| extend AccountObjectId = tostring(AccountObjectId)
+| extend ActionType = tostring(ActionType)
+| extend ReportId = tostring(ReportId)
+| extend IocHit = IPAddress in (IocIps)
+| extend HostingHit = ISP has_any (hosting);
+let bursts = base
+| where ActionType contains "Fail"
+| summarize
+    EventCount = count(),
+    Accounts = dcount(AccountUpn),
+    ReportId = take_any(ReportId),
+    AccountUpn = take_any(AccountUpn),
+    AccountObjectId = take_any(AccountObjectId),
+    ActionType = take_any(ActionType),
+    IspName = take_any(tostring(ISP))
+    by IPAddress, Timestamp = bin(Timestamp, 10m)
+| where EventCount >= 10 or Accounts >= 5
+| extend ObjectName = strcat("distinct_accounts=", Accounts)
+| extend Title = "ARTEX-M365-10 failed logon burst"
+| project Timestamp, ReportId, AccountObjectId, AccountUpn, IPAddress, EventCount = tolong(EventCount), ActionType, ObjectName, Title;
+let ioclog = base
+| where IocHit
+| summarize
+    EventCount = count(),
+    ReportId = take_any(ReportId),
+    AccountUpn = take_any(AccountUpn),
+    AccountObjectId = take_any(AccountObjectId),
+    ActionType = take_any(ActionType),
+    ObjectName = take_any(tostring(ISP))
+    by IPAddress, Timestamp = bin(Timestamp, 1h)
+| extend Title = "ARTEX-M365-10 logon from listed IOC IP"
+| project Timestamp, ReportId, AccountObjectId, AccountUpn, IPAddress, EventCount = tolong(EventCount), ActionType, ObjectName, Title;
+let hostinglog = base
+| where HostingHit and ActionType contains "Success" and IocHit == false
+| summarize
+    EventCount = count(),
+    ReportId = take_any(ReportId),
+    AccountObjectId = take_any(AccountObjectId),
+    ActionType = take_any(ActionType),
+    ObjectName = take_any(tostring(ISP))
+    by AccountUpn, IPAddress, Timestamp = bin(Timestamp, 1h)
+| extend Title = "ARTEX-M365-10 success logon from hosting ISP"
+| project Timestamp, ReportId, AccountObjectId, AccountUpn, IPAddress, EventCount = tolong(EventCount), ActionType, ObjectName, Title;
+union bursts, ioclog, hostinglog

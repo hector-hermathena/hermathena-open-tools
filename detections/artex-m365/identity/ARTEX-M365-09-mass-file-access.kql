@@ -1,0 +1,34 @@
+// ARTEX-M365-09-mass-file-access
+// Maps Wazuh: mass cloud file reads (no Wazuh rule id)
+// MITRE: T1530, T1213.002
+// Severity: High
+// Frequency: 1h lookback. Widen ago(1h) for a longer hunt. Bursts use 10-minute bins.
+// Entities: AccountObjectId, AccountUpn (actor), IPAddress
+// Logic: 20 or more FileDownloaded in 10 minutes, 200 or more FileAccessed in 10 minutes, or any FileDownloaded or FileAccessed from an operator-supplied IOC IP.
+// Applications: Microsoft SharePoint Online, Microsoft OneDrive for Business, Microsoft OneDrive.
+// Data: CloudAppEvents. Endpoint file tables are out of scope.
+// Operator IOC list. The operator may add their own indicators. This package ships an empty list.
+let IocIps = dynamic([]);
+CloudAppEvents
+| where Timestamp > ago(1h)
+| where ActionType in ("FileDownloaded", "FileAccessed")
+| where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business", "Microsoft OneDrive")
+| extend IocIP = iff(tostring(IPAddress) in (IocIps), tostring(IPAddress), "")
+| summarize
+    EventCount = count(),
+    Downloads = countif(ActionType == "FileDownloaded"),
+    Accesses = countif(ActionType == "FileAccessed"),
+    ReportId = take_any(tostring(ReportId)),
+    AccountUpn = take_any(iff(tostring(AccountId) contains "@", tostring(AccountId), "")),
+    AnyIP = take_any(tostring(IPAddress)),
+    IocIP = max(IocIP),
+    ActionType = take_any(tostring(ActionType))
+    by AccountObjectId = tostring(AccountObjectId), Timestamp = bin(Timestamp, 10m)
+| where Downloads >= 20 or Accesses >= 200 or isnotempty(IocIP)
+| extend IPAddress = iff(isnotempty(IocIP), IocIP, AnyIP)
+| extend ObjectName = strcat("downloads=", Downloads, ";accesses=", Accesses)
+| extend Title = case(
+    isnotempty(IocIP), "ARTEX-M365-09 file access from listed IOC IP",
+    Downloads >= 20, "ARTEX-M365-09 mass file download",
+    "ARTEX-M365-09 mass file access")
+| project Timestamp, ReportId, AccountObjectId, AccountUpn, IPAddress, EventCount = tolong(EventCount), ActionType, ObjectName, Title

@@ -1,0 +1,30 @@
+// ARTEX-M365-E01-kerberoast-tooling
+// Wazuh: 100500, 100501, 100502, 100603 (Kerberoast, AS-REP roast, GetUserSPNs, Rubeus portion)
+// MITRE: T1558.003, T1558.004
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceProcessEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: No MDI, and Entra sign-in tables are often absent. DeviceProcessEvents stays empty until a sensor reports. Windows Security 4768, 4769, and 4771 (RC4 service ticket, TGT without pre-auth, pre-auth failure) are not process events, so ticket encryption type and the 5-in-60s burst (100501) cannot be evaluated here. 100503 and 100504 (Kerberos username enumeration) also have no Device* equivalent.
+// Lights up when: the MDE sensor records ProcessCreated for Rubeus, Invoke-Kerberoast, kerberoast, asreproast, or GetUserSPNs. Ticket-level 4768, 4769, and 4771 still need Security event forwarding or MDI.
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where ActionType == "ProcessCreated"
+| where FileName in~ ("rubeus.exe")
+    or ProcessCommandLine contains "invoke-kerberoast"
+    or ProcessCommandLine contains "kerberoast"
+    or ProcessCommandLine contains "asreproast"
+    or ProcessCommandLine contains "getuserspns"
+    or (ProcessCommandLine contains "rubeus" and (ProcessCommandLine contains "kerberoast" or ProcessCommandLine contains "asreproast" or ProcessCommandLine contains " dump" or ProcessCommandLine contains " ptt" or ProcessCommandLine contains " s4u"))
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(AccountUpn),
+    AccountObjectId = tostring(AccountObjectId),
+    Title = "ARTEX-M365-E01 kerberoast tooling",
+    RemoteIP = "",
+    RemotePort = long(null),
+    SHA256 = tostring(SHA256),
+    Evidence = strcat(tostring(FileName), " ", tostring(ProcessCommandLine))
