@@ -1,0 +1,30 @@
+// ARTEX-M365-E06-adcs-esc1-tooling
+// Wazuh: 100530, 100531, 100532, 100533, 100603 (Certipy and Certify portion)
+// MITRE: T1649, T1484
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceProcessEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: AD CS events 4886, 4887, 4899, and 4900 (requester-supplied SAN, template probing, template security change) come from the CA audit log, not DeviceProcessEvents. IdentityDirectoryEvents is empty when MDI is not deployed. DeviceProcessEvents stays empty until a sensor reports. This rule matches ESC1 tooling only.
+// Lights up when: the MDE sensor records Certipy, certify.exe, "certify find", or "certify request".
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where ActionType == "ProcessCreated"
+| where ProcessCommandLine contains "certipy"
+    or FileName contains "certipy"
+    or FileName in~ ("certify.exe")
+    or ProcessCommandLine contains "certify.exe"
+    or ProcessCommandLine contains "certify find"
+    or ProcessCommandLine contains "certify request"
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(AccountUpn),
+    AccountObjectId = tostring(AccountObjectId),
+    Title = "ARTEX-M365-E06 AD CS ESC1 tooling",
+    RemoteIP = "",
+    RemotePort = long(null),
+    SHA256 = tostring(SHA256),
+    Evidence = strcat(tostring(FileName), " ", tostring(ProcessCommandLine))

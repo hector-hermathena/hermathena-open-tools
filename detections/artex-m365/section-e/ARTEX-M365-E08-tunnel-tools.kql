@@ -1,0 +1,33 @@
+// ARTEX-M365-E08-tunnel-tools
+// Wazuh: 100601
+// MITRE: T1572, T1090.003
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceProcessEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: DeviceProcessEvents stays empty until a sensor reports process creation. No MDI dependency.
+// Lights up when: chisel.exe (client or server), SoftEther vpncmd, vpnclient, vpnserver, or vpnbridge, tor.exe with a SOCKS or config flag, or a socks4/socks5 URL is in the process command line or file name.
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where ActionType == "ProcessCreated"
+| where FileName in~ ("chisel.exe", "vpncmd.exe", "vpnclient.exe", "vpnserver.exe", "vpnbridge.exe", "tor.exe")
+    or (ProcessCommandLine contains "chisel" and (ProcessCommandLine contains "client" or ProcessCommandLine contains "server"))
+    or ProcessCommandLine contains "vpncmd"
+    or ProcessCommandLine contains "vpnclient"
+    or ProcessCommandLine contains "vpnserver"
+    or ProcessCommandLine contains "vpnbridge"
+    or ProcessCommandLine contains "socks5://"
+    or ProcessCommandLine contains "socks4://"
+    or (ProcessCommandLine contains "tor" and (ProcessCommandLine contains "socksport" or ProcessCommandLine contains " -f" or ProcessCommandLine contains " --f"))
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(AccountUpn),
+    AccountObjectId = tostring(AccountObjectId),
+    Title = "ARTEX-M365-E08 tunnel tool",
+    RemoteIP = "",
+    RemotePort = long(null),
+    SHA256 = tostring(SHA256),
+    Evidence = strcat(tostring(FileName), " ", tostring(ProcessCommandLine))

@@ -1,0 +1,34 @@
+// ARTEX-M365-E09-artex-markers
+// Wazuh: 100602
+// MITRE: T1059
+// Severity: High
+// Frequency: 1h
+// Tables: DeviceProcessEvents
+// Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
+// DATA GAP: DeviceProcessEvents stays empty until a sensor reports process creation. File writes of the same artifacts are E12. Known-hash matching is not in this package.
+// Lights up when: a process command line, file name, or folder path contains artex-probe, artexprobe, artx5v, ProgramData\artx5v, art18-, or the words artex or artx.
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where ActionType == "ProcessCreated"
+| where ProcessCommandLine contains "artex-probe"
+    or ProcessCommandLine contains "artexprobe"
+    or ProcessCommandLine contains "artx5v"
+    or ProcessCommandLine contains "art18-"
+    or ProcessCommandLine contains @"\programdata\artx5v"
+    or FolderPath contains "artx5v"
+    or FileName contains "artex-probe"
+    or FileName contains "artexprobe"
+    or ProcessCommandLine matches regex @"(?i)\bartex\b"
+    or ProcessCommandLine matches regex @"(?i)\bartx\b"
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    DeviceId = tostring(DeviceId),
+    DeviceName = tostring(DeviceName),
+    AccountUpn = tostring(AccountUpn),
+    AccountObjectId = tostring(AccountObjectId),
+    Title = "ARTEX-M365-E09 ARTEX marker",
+    RemoteIP = "",
+    RemotePort = long(null),
+    SHA256 = tostring(SHA256),
+    Evidence = strcat(tostring(FolderPath), " ", tostring(FileName), " ", tostring(ProcessCommandLine))
