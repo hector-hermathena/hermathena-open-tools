@@ -1,0 +1,22 @@
+// ARTEX-M365-03-privileged-role
+// Maps Wazuh: privileged role assignment (no Wazuh rule id)
+// MITRE: T1098.003
+// Severity: High
+// Frequency: 1h lookback. Widen ago(1h) for a longer hunt.
+// Entities: AccountObjectId, AccountUpn (actor), IPAddress
+// Data: CloudAppEvents. Directory role assignment from on-prem AD needs MDI IdentityDirectoryEvents, which is empty when MDI is not deployed.
+CloudAppEvents
+| where Timestamp > ago(1h)
+| where ActionType has "Add member to role" or ActionType has "eligible member to role"
+| where Application in ("Microsoft Azure Active Directory", "Microsoft 365", "Microsoft Exchange Online", "Microsoft Entra", "Azure Active Directory")
+| extend AccountUpn = iff(tostring(AccountId) contains "@", tostring(AccountId), "")
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    AccountObjectId = tostring(AccountObjectId),
+    AccountUpn,
+    IPAddress = tostring(IPAddress),
+    EventCount = tolong(1),
+    ActionType = tostring(ActionType),
+    ObjectName = tostring(ObjectName),
+    Title = "ARTEX-M365-03 privileged role assignment"

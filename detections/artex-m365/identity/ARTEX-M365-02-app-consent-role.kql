@@ -1,0 +1,32 @@
+// ARTEX-M365-02-app-consent-role
+// Maps Wazuh: new app, service principal, owner, consent, app role (no Wazuh rule id)
+// MITRE: T1098.003
+// Severity: High
+// Frequency: 1h lookback. Widen ago(1h) for a longer hunt.
+// Entities: AccountObjectId, AccountUpn (actor), IPAddress. ObjectName is the app or service principal, not a person.
+// Data: CloudAppEvents audit actions. OAuthAppInfo is not required. OAuthAppInfo would add a standing app inventory once populated.
+CloudAppEvents
+| where Timestamp > ago(1h)
+| where ActionType in ("Add application.", "Add application", "Add service principal.", "Add service principal")
+    or ActionType has "Consent to application"
+    or ActionType has "delegated permission grant"
+    or ActionType has "app role assignment"
+    or ActionType has "owner to application"
+    or ActionType has "owner to service principal"
+| where Application in ("Microsoft Azure Active Directory", "Microsoft 365", "Microsoft Exchange Online", "Microsoft Entra", "Azure Active Directory")
+| extend AccountUpn = iff(tostring(AccountId) contains "@", tostring(AccountId), "")
+| extend Title = case(
+    ActionType has "Consent to application" or ActionType has "delegated permission grant", "ARTEX-M365-02 application consent grant",
+    ActionType has "app role assignment", "ARTEX-M365-02 app role assignment",
+    ActionType has "owner", "ARTEX-M365-02 owner added to application or service principal",
+    "ARTEX-M365-02 new application or service principal")
+| project
+    Timestamp,
+    ReportId = tostring(ReportId),
+    AccountObjectId = tostring(AccountObjectId),
+    AccountUpn,
+    IPAddress = tostring(IPAddress),
+    EventCount = tolong(1),
+    ActionType = tostring(ActionType),
+    ObjectName = tostring(ObjectName),
+    Title
