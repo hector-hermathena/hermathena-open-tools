@@ -2,6 +2,26 @@
 
 These notes come from the query comments and from the tables each query reads. They were not checked against a live GCC High tenant. Microsoft was not asked to confirm table availability. Treat every gap below as unverified until you run the query in your tenant.
 
+## Azure Government
+
+GCC High uses the Azure Government cloud. Point the Azure CLI at that cloud before `az deployment group create` or any other Azure CLI command for this tenant:
+
+```bash
+az cloud set --name AzureUSGovernment
+```
+
+Confirm you are on Azure Government (`az cloud show`) before you deploy `iac/bicep/main.bicep`. The commercial cloud will not see a GCC High resource group.
+
+`raw.githubusercontent.com` may be unreachable from GCC High, so queries 08, 09, and 10 cannot load the published IP CSV. Use the inline fallback already in each of those queries:
+
+```kql
+let IocIps = dynamic([]);
+```
+
+An empty list adds no IOC hits. Leave that fallback in place when the CSV host is blocked.
+
+Confirm table availability in the Sentinel workspace before you enable a rule. `CloudAppEvents`, `IdentityInfo`, `IdentityLogonEvents`, and the `Device*` tables must exist in that workspace. The sections below name the table each query reads. A missing table fails the query. Whether those tables are populated in a given GCC High tenant is unknown until you run the query there.
+
 ## Identity 01 through 07
 
 Queries 01 through 07 read `CloudAppEvents`. Query 07 also reads `IdentityInfo`. `IdentityInfo` rows appear only when their timestamp is inside the lookback.
