@@ -512,7 +512,7 @@ def build_fixtures():
         ),
         "artex-100134-large-volume": pair(
             api("ec2", "CreateVolume", volume_params(200), "evt-100134-pos"),
-            api("ec2", "CreateVolume", volume_params(8), "evt-100134-neg"),
+            api("ec2", "CreateVolume", volume_params("8"), "evt-100134-neg"),
         ),
         "artex-100135-userdata": pair(
             api(
@@ -687,6 +687,14 @@ def matches(pattern, event):
     if not isinstance(pattern, dict) or not isinstance(event, dict):
         return False
     for key, expected in pattern.items():
+        if key == "$or":
+            branches = expected if isinstance(expected, list) else []
+            if not any(
+                isinstance(branch, dict) and matches(branch, event)
+                for branch in branches
+            ):
+                return False
+            continue
         if key not in event:
             if is_exists_false(expected):
                 continue
