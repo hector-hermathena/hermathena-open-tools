@@ -31,8 +31,8 @@ Identity queries 08, 09, and 10 keep their behavioral logic. The IP list in each
 | 100124 | `artex-100124-admin-grant`, `artex-100124-admin-put`, `artex-100124-admin-group` | `AdministratorAccess` or `IAMFullAccess` attached to a user, group, or role, using partition-aware managed policy ARNs. Inline policy name containing `admin`, or the exact name `IAMFullAccess`. `AddUserToGroup` whose group name contains `admin`. Merged fix on the grant rule. |
 | 100130 | `artex-100130-key-pair` | Successful `CreateKeyPair` or `ImportKeyPair`. Also written to the signal log. |
 | 100131 | `artex-100131-eip` | Successful `AllocateAddress`. Also written to the signal log. |
-| 100134 | `artex-100134-large-volume` | Successful `CreateVolume` with `requestParameters.size` of at least 100 GiB. |
-| 100135 | `artex-100135-userdata` | `ModifyInstanceAttribute` when `requestParameters.userData` is present. |
+| 100134 | `artex-100134-large-volume` | Successful `CreateVolume` of at least 100 GiB. Size matches as a number, or as a string other than `1` through `99`. |
+| 100135 | `artex-100135-userdata` | `ModifyInstanceAttribute` when `requestParameters.userData` exists, or when `requestParameters.attribute` is `userData`. |
 | 100140 | `artex-100140-console-login` | `ConsoleLogin`. The known-egress allowlist is empty, so every console sign-in pages. |
 | 100141 | `artex-100141-console-no-mfa` | Successful `ConsoleLogin` when `additionalEventData.MFAUsed` is `No`. The same login also pages 100140 while the egress list is empty. |
 | 100210 | `artex-guardduty-findings` | GuardDuty types with prefix `UnauthorizedAccess:EC2/Tor`, `UnauthorizedAccess:IAMUser/TorIPCaller`, or `Recon:IAMUser/TorIPCaller`. |

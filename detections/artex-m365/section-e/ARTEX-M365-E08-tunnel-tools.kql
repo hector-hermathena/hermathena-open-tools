@@ -6,19 +6,21 @@
 // Tables: DeviceProcessEvents
 // Entities: DeviceId, DeviceName, AccountUpn, AccountObjectId. ReportId is the stable id. Title is the detection name.
 // DATA GAP: DeviceProcessEvents stays empty until a sensor reports process creation. No MDI dependency.
-// Lights up when: chisel.exe (client or server), SoftEther vpncmd, vpnclient, vpnserver, or vpnbridge, tor.exe with a SOCKS or config flag, or a socks4/socks5 URL is in the process command line or file name.
+// Lights up when: chisel.exe (client or server), SoftEther vpncmd, vpnclient, vpnserver, or vpnbridge, tor.exe, the word tor with socksport, or a socks4/socks5 URL.
+// Do not match the letters tor inside another word. Chromium command lines contain "tor" inside Descriptors and history, and " --f" inside --field-trial-handle.
 DeviceProcessEvents
 | where Timestamp > ago(1h)
 | where ActionType == "ProcessCreated"
 | where FileName in~ ("chisel.exe", "vpncmd.exe", "vpnclient.exe", "vpnserver.exe", "vpnbridge.exe", "tor.exe")
-    or (ProcessCommandLine contains "chisel" and (ProcessCommandLine contains "client" or ProcessCommandLine contains "server"))
-    or ProcessCommandLine contains "vpncmd"
-    or ProcessCommandLine contains "vpnclient"
-    or ProcessCommandLine contains "vpnserver"
-    or ProcessCommandLine contains "vpnbridge"
+    or (ProcessCommandLine has "chisel" and (ProcessCommandLine has "client" or ProcessCommandLine has "server"))
+    or ProcessCommandLine has "vpncmd"
+    or ProcessCommandLine has "vpnclient"
+    or ProcessCommandLine has "vpnserver"
+    or ProcessCommandLine has "vpnbridge"
     or ProcessCommandLine contains "socks5://"
     or ProcessCommandLine contains "socks4://"
-    or (ProcessCommandLine contains "tor" and (ProcessCommandLine contains "socksport" or ProcessCommandLine contains " -f" or ProcessCommandLine contains " --f"))
+    or ProcessCommandLine matches regex @"\btor\.exe\b"
+    or (ProcessCommandLine matches regex @"\btor\b" and ProcessCommandLine matches regex @"\bsocksport\b")
 | project
     Timestamp,
     ReportId = tostring(ReportId),
