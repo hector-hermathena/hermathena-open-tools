@@ -7,8 +7,14 @@
 // Logic: 10 or more failed logons, or 5 or more distinct UPNs, in a 10-minute bin from one IP; any logon from an operator-supplied IOC IP (rolled up per hour); successful logon from a hosting-provider ISP (rolled up per hour).
 // DATA GAP: no MDI, so IdentityDirectoryEvents is empty. Entra sign-in tables are often absent (AADSignInEventsBeta, AADSpnSignInEventsBeta, EntraIdSignInEvents, EntraIdSpnSignInEvents), so risky sign-in and a true unfamiliar-ISP baseline cannot be queried.
 // This rule uses IdentityLogonEvents. That table may be missing or partial. Hosting-ISP hits light up only when the ISP column is populated. Microsoft and Azure ISP strings are not in the hosting list, so ordinary Microsoft cloud egress is not flagged. Amazon is included and needs analyst review.
-// Operator IOC list. The operator may add their own indicators. This package ships an empty list.
-let IocIps = dynamic([]);
+// FBI IC3 ARTEX IP watchlist from ioc/fbi-ic3-artex-ips.csv. Match and review only.
+// Air-gapped or GCC High fallback: let IocIps = dynamic([]);
+let IocIps = toscalar(
+    externaldata(ip:string, source_id:string, published:string, source_url:string)
+    ["https://raw.githubusercontent.com/hector-hermathena/hermathena-open-tools/main/detections/artex-m365/ioc/fbi-ic3-artex-ips.csv"]
+    with (format="csv", ignoreFirstRecord=true)
+    | summarize make_set(ip)
+);
 let hosting = dynamic(["digitalocean","vultr","choopa","ovh","m247","datacamp","leaseweb","hetzner","contabo","hostwinds","colocrossing","quadranet","psychz","frantech","clouvider","linode","buyvm","sharktech","alexhost","gthost","amazon","constant"]);
 let base = IdentityLogonEvents
 | where Timestamp > ago(1h)
@@ -44,7 +50,7 @@ let ioclog = base
     ActionType = take_any(ActionType),
     ObjectName = take_any(tostring(ISP))
     by IPAddress, Timestamp = bin(Timestamp, 1h)
-| extend Title = "ARTEX-M365-10 logon from listed IOC IP"
+| extend Title = "ARTEX-M365-10 logon from listed IOC IP (FBI IC3 list, review before blocking)"
 | project Timestamp, ReportId, AccountObjectId, AccountUpn, IPAddress, EventCount = tolong(EventCount), ActionType, ObjectName, Title;
 let hostinglog = base
 | where HostingHit and ActionType contains "Success" and IocHit == false

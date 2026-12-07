@@ -14,6 +14,32 @@ Open the Log Analytics workspace. Go to Logs. Paste the same query.
 
 `CloudAppEvents`, `IdentityInfo`, `IdentityLogonEvents`, and the `Device*` tables must already be in the workspace. They arrive through the Microsoft Defender XDR connector, or an equivalent connector. A missing table fails the query.
 
+## Deploy with Bicep
+
+Prerequisites:
+
+- A resource group that already contains a Microsoft Sentinel workspace.
+- The Microsoft Defender XDR connector, or an equivalent connector, writing `CloudAppEvents`, `IdentityInfo`, `IdentityLogonEvents`, and the `Device*` tables into that workspace. A missing table fails a scheduled rule.
+
+`iac/bicep/main.bicep` deploys one scheduled analytics rule per `.kql` file. Rules deploy disabled by default (`enabled = false` in `main.bicep` and in `main.bicepparam`). Review each query before you set `enabled` to true.
+
+From this directory, with placeholder names:
+
+```bash
+az deployment group create \
+  --name artex-m365-rules \
+  --resource-group <resource-group> \
+  --template-file iac/bicep/main.bicep \
+  --parameters iac/bicep/main.bicepparam \
+  --parameters workspaceName=<sentinel-workspace>
+```
+
+Replace `<resource-group>` and `<sentinel-workspace>` with your resource group and Log Analytics workspace names.
+
+This template creates Microsoft Sentinel scheduled analytics rules only. Defender XDR custom detections are created in the Microsoft Defender portal from the same KQL. Paste each `.kql` file into a custom detection rule there. The Bicep deployment does not create those portal rules.
+
+Read `GCC-HIGH-NOTES.md` before you deploy in GCC High.
+
 ## What is here
 
 `identity/` has queries 01 through 10.
@@ -24,15 +50,15 @@ Queries 01 through 07 read `CloudAppEvents`. Query 07 also reads `IdentityInfo`.
 
 ## Held back
 
-This package does not include the `ioc/` folder. It does not include section E13 or E14. It does not include a runner script.
+The IP list now ships from `ioc/`. Queries 08, 09, and 10 match those addresses and are for review only.
 
-Queries 08, 09, and 10 keep their behavioral logic. The IP indicator list in each file is empty:
+This package does not include section E13 or E14. It does not include a runner script.
+
+Air-gapped or GCC High tenants that cannot fetch the published CSV use the inline fallback in each query:
 
 ```kql
 let IocIps = dynamic([]);
 ```
-
-The operator may add their own indicators. This package ships no IP addresses.
 
 Read `GCC-HIGH-NOTES.md` before you run these queries in GCC High.
 

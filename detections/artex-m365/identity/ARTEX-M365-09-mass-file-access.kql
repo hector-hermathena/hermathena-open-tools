@@ -7,8 +7,14 @@
 // Logic: 20 or more FileDownloaded in 10 minutes, 200 or more FileAccessed in 10 minutes, or any FileDownloaded or FileAccessed from an operator-supplied IOC IP.
 // Applications: Microsoft SharePoint Online, Microsoft OneDrive for Business, Microsoft OneDrive.
 // Data: CloudAppEvents. Endpoint file tables are out of scope.
-// Operator IOC list. The operator may add their own indicators. This package ships an empty list.
-let IocIps = dynamic([]);
+// FBI IC3 ARTEX IP watchlist from ioc/fbi-ic3-artex-ips.csv. Match and review only.
+// Air-gapped or GCC High fallback: let IocIps = dynamic([]);
+let IocIps = toscalar(
+    externaldata(ip:string, source_id:string, published:string, source_url:string)
+    ["https://raw.githubusercontent.com/hector-hermathena/hermathena-open-tools/main/detections/artex-m365/ioc/fbi-ic3-artex-ips.csv"]
+    with (format="csv", ignoreFirstRecord=true)
+    | summarize make_set(ip)
+);
 CloudAppEvents
 | where Timestamp > ago(1h)
 | where ActionType in ("FileDownloaded", "FileAccessed")
@@ -28,7 +34,7 @@ CloudAppEvents
 | extend IPAddress = iff(isnotempty(IocIP), IocIP, AnyIP)
 | extend ObjectName = strcat("downloads=", Downloads, ";accesses=", Accesses)
 | extend Title = case(
-    isnotempty(IocIP), "ARTEX-M365-09 file access from listed IOC IP",
+    isnotempty(IocIP), "ARTEX-M365-09 file access from listed IOC IP (FBI IC3 list, review before blocking)",
     Downloads >= 20, "ARTEX-M365-09 mass file download",
     "ARTEX-M365-09 mass file access")
 | project Timestamp, ReportId, AccountObjectId, AccountUpn, IPAddress, EventCount = tolong(EventCount), ActionType, ObjectName, Title

@@ -7,8 +7,14 @@
 // Logic: any Set-Mailbox or inbox rule whose raw event names a forward or delete parameter; MailItemsAccessed from an operator-supplied IOC IP; or 10 or more MailItemsAccessed in the hour from a hosting-provider ISP.
 // Data: CloudAppEvents, Application Microsoft Exchange Online. A true unfamiliar-IP baseline needs Entra sign-in tables, which are often absent. Hosting match needs CloudAppEvents.ISP.
 // Volume of ordinary mailbox reads is not alerted by itself (Outlook generates high MailItemsAccessed counts).
-// Operator IOC list. The operator may add their own indicators. This package ships an empty list.
-let IocIps = dynamic([]);
+// FBI IC3 ARTEX IP watchlist from ioc/fbi-ic3-artex-ips.csv. Match and review only.
+// Air-gapped or GCC High fallback: let IocIps = dynamic([]);
+let IocIps = toscalar(
+    externaldata(ip:string, source_id:string, published:string, source_url:string)
+    ["https://raw.githubusercontent.com/hector-hermathena/hermathena-open-tools/main/detections/artex-m365/ioc/fbi-ic3-artex-ips.csv"]
+    with (format="csv", ignoreFirstRecord=true)
+    | summarize make_set(ip)
+);
 let hosting = dynamic(["digitalocean","vultr","choopa","ovh","m247","datacamp","leaseweb","hetzner","contabo","hostwinds","colocrossing","quadranet","psychz","frantech","clouvider","linode","buyvm","sharktech","alexhost","gthost","amazon","constant"]);
 CloudAppEvents
 | where Timestamp > ago(1h)
@@ -32,8 +38,8 @@ CloudAppEvents
 | where RuleHits > 0 or isnotempty(IocIP) or (ReadHits >= 10 and HostingHits > 0)
 | extend IPAddress = iff(isnotempty(IocIP), IocIP, AnyIP)
 | extend Title = case(
-    RuleHits > 0 and isnotempty(IocIP), "ARTEX-M365-08 mailbox forward or delete rule from listed IOC IP",
+    RuleHits > 0 and isnotempty(IocIP), "ARTEX-M365-08 mailbox forward or delete rule from listed IOC IP (FBI IC3 list, review before blocking)",
     RuleHits > 0, "ARTEX-M365-08 mailbox forward or delete rule",
-    isnotempty(IocIP), "ARTEX-M365-08 mailbox access from listed IOC IP",
+    isnotempty(IocIP), "ARTEX-M365-08 mailbox access from listed IOC IP (FBI IC3 list, review before blocking)",
     "ARTEX-M365-08 mailbox access volume from hosting ISP")
 | project Timestamp, ReportId, AccountObjectId, AccountUpn, IPAddress, EventCount = tolong(EventCount), ActionType, ObjectName = "", Title
